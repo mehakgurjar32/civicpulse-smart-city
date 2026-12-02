@@ -1,0 +1,84 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: civicpulse-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-civicpulse}
+      POSTGRES_USER: ${POSTGRES_USER:-civicpulse_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-civicpulse_local_dev_pw_2026}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - civicpulse_pgdata:/var/lib/postgresql/data
+      - ./database/migrations/001_init_schema.sql:/docker-entrypoint-initdb.d/01_init_schema.sql:ro
+      - ./database/seeds/002_seed_demo_data.sql:/docker-entrypoint-initdb.d/02_seed_demo_data.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-civicpulse_app} -d ${POSTGRES_DB:-civicpulse}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: civicpulse-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      BACKEND_HOST: 0.0.0.0
+      BACKEND_PORT: 8080
+      DATABASE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-civicpulse}
+      POSTGRES_USER: ${POSTGRES_USER:-civicpulse_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-civicpulse_local_dev_pw_2026}
+      JWT_SECRET: ${JWT_SECRET}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      CORS_ALLOWED_ORIGIN: ${CORS_ALLOWED_ORIGIN:-http://localhost:3000}
+      UPLOAD_DIR: /app/uploads
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-5242880}
+      EVENT_SPOOL_DIR: /app/events/incoming
+      PARQUET_OUTPUT_DIR: /app/data/analytical
+      RATE_LIMIT_AUTH_MAX: ${RATE_LIMIT_AUTH_MAX:-15}
+      RATE_LIMIT_AUTH_WINDOW_SECONDS: ${RATE_LIMIT_AUTH_WINDOW_SECONDS:-60}
+      RATE_LIMIT_API_MAX: ${RATE_LIMIT_API_MAX:-200}
+      RATE_LIMIT_API_WINDOW_SECONDS: ${RATE_LIMIT_API_WINDOW_SECONDS:-60}
+      SPARK_TRIGGER_URL: http://spark-engine:8090
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./uploads:/app/uploads
+      - ./events:/app/events
+      - ./data:/app/data
+
+  spark-engine:
+    build:
+      context: ./spark-engine
+      dockerfile: Dockerfile
+    container_name: civicpulse-spark
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-civicpulse}
+      POSTGRES_USER: ${POSTGRES_USER:-civicpulse_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-civicpulse_local_dev_pw_2026}
+      EVENT_SPOOL_DIR: /app/events/incoming
+      PARQUET_OUTPUT_DIR: /app/data/analytical
+      SPARK_MASTER: local[*]
+      SPARK_CHECKPOINT_DIR: /app/.spark-checkpoints
+      KAFKA_ENABLED: ${KAFKA_ENABLED:-false}
+      SPARK_PORT: 8090
+    ports:
+      - "8090:8090"
+    volumes:
+      - ./events:/app/events
+      - ./data:/app/data
+      - civicpulse_spark_checkpoints:/app/.spark-checkpoints
+
+volumes:
+  civicpulse_pgdata:
+  civicpulse_spark_checkpoints:
